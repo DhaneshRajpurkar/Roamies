@@ -491,7 +491,8 @@ final class AutoGain {
 // after a sentence end). Near-misses the recogniser really writes count too ("Romies", "Roamie's", "Roomies").
 // The name can be the user's own ("Hey Jarvis"); the greeting stays, so the name alone in a sentence never wakes it.
 enum WakeWord {
-    static let greetings: Set<String> = ["hey", "hi", "hay", "heya", "hiya"]
+    // "Okay"/"ok", "yo" and a clipped "ey"/"ay" too: the recogniser often writes a quick "hey" as one of those.
+    static let greetings: Set<String> = ["hey", "hi", "hay", "heya", "hiya", "ey", "ay", "yo", "okay", "ok", "hello"]
     static let defaultNames = ["roamies", "roamie"]
     // Set and read on the main thread.
     private(set) static var names = defaultNames
@@ -524,6 +525,13 @@ enum WakeWord {
         return n >= 8 ? 2 : n >= 6 ? 1 : 0
     }
 
+    /// Edits allowed when the name came out as two words ("teach her", "Jar vis"). Roamies keeps its own tuned rule
+    /// (one fewer). A name of 6 letters or more allows one edit for the joining itself ("teach her" -> "teachher").
+    static var allowedSplitEdits: Int {
+        let n = names.first?.count ?? 0
+        return custom != nil && n >= 6 ? max(allowedEdits, 1) : allowedEdits - 1
+    }
+
     /// What was said after the phrase ("" if nothing yet), or nil when the phrase isn't there.
     static func match(_ text: String) -> String? { scan(text).rest }
 
@@ -548,8 +556,8 @@ enum WakeWord {
             // Only spaces or a comma between greeting and name ("Hey, Roamies").
             guard text[w.range.upperBound ..< words[i + 1].range.lowerBound].allSatisfy({ $0 == " " || $0 == "," }) else { continue }
             var candidates = [(words[i + 1].word, words[i + 1].range.upperBound, allowedEdits)]
-            // Split in two ("Roam ies"): joined, it must be a closer match.
-            if i + 2 < words.count { candidates.append((words[i + 1].word + words[i + 2].word, words[i + 2].range.upperBound, allowedEdits - 1)) }
+            // Split in two ("Roam ies", "teach her"): joined, it must be a close match.
+            if i + 2 < words.count { candidates.append((words[i + 1].word + words[i + 2].word, words[i + 2].range.upperBound, allowedSplitEdits)) }
             for (name, end, allowed) in candidates {
                 let d = distance(name)
                 closest = min(closest ?? d, d)

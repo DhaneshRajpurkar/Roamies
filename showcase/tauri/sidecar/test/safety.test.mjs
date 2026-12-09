@@ -1,6 +1,6 @@
 // The safety rules: what runs on its own, what needs a yes, what never runs. Run: npm test
 import assert from 'node:assert/strict';
-import { ASK, BLOCK, SAFE, checkDrawAction, checkLink, checkOpen, checkRead, checkUrl, checkWrite, classifyCommand, isPrivateAddress, isYes, splitCommand } from '../safety.mjs';
+import { ASK, BLOCK, SAFE, checkDrawAction, checkLink, checkWidget, checkOpen, checkRead, checkUrl, checkWrite, classifyCommand, isPrivateAddress, isYes, splitCommand } from '../safety.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
@@ -93,6 +93,19 @@ cases('link', checkLink, [
   ['file:///etc/passwd', BLOCK],
   ['javascript:alert(1)', BLOCK],
   ['vscode://file/x', BLOCK],
+  ['https://user:pw@example.com', BLOCK],
+  ['not a url', BLOCK],
+]);
+
+// A web widget: a page in its own small window, never the app's own *.localhost pages.
+cases('widget', checkWidget, [
+  ['https://weather.com/weather/today', SAFE],
+  ['http://192.168.1.20:8123/lovelace', SAFE],
+  ['http://localhost:3000', SAFE],
+  ['https://tauri.localhost/panel/index.html', BLOCK],
+  ['http://ipc.localhost/', BLOCK],
+  ['file:///C:/Windows/win.ini', BLOCK],
+  ['javascript:alert(1)', BLOCK],
   ['https://user:pw@example.com', BLOCK],
   ['not a url', BLOCK],
 ]);

@@ -12,6 +12,7 @@ mod sidecar;
 mod snapshot;
 mod tap;
 mod voice;
+mod webwidget;
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -2090,6 +2091,7 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
             }
         }
         Some("panel_show") => show_panel(app, None, false),
+        Some("web_widget") => webwidget::handle(app, &msg, to_sidecar),
         Some("diagnostics") => {
             let app = app.clone();
             thread::spawn(move || to_sidecar(&app, &diagnostics(&app)));

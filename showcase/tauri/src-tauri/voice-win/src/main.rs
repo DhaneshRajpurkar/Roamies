@@ -817,7 +817,10 @@ impl Voice {
         let scan = self.wake.scan(&text);
         let Some(rest) = scan.rest else {
             if !text.is_empty() {
-                log(&format!("wake: heard {} words, not the phrase", wake::tokens(&text).len()));
+                match scan.miss {
+                    Some(why) => log(&format!("wake: heard {} words, not the phrase ({why})", wake::tokens(&text).len())),
+                    None => log(&format!("wake: heard {} words, not the phrase", wake::tokens(&text).len())),
+                }
             }
             return;
         };

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
-import { ASK, BLOCK, checkDrawAction, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
+import { ASK, BLOCK, checkDrawAction, checkWidget, checkFetch, checkOpen, checkRead, checkWrite, classifyCommand, isRiskyClick, isYes, riskyKind } from './safety.mjs';
 import { CARDS, DrawArgs, drawModelSchema, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, faviconFor, pickTextMatch, quizNote, readSecs, resolveTargets, unjson } from './draw.mjs';
 import { plain } from './intro.mjs';
 import { linuxSession, seesPointer } from './platform.mjs';
@@ -331,7 +331,7 @@ export function oneYesNoAtATime(ask) {
   };
 }
 
-export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, jobs = null, skills = null, saveAvatarPin = () => {} }) {
+export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, watchClicks = () => {}, onInkGone = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', skipAllow = () => false, jobs = null, skills = null, saveAvatarPin = () => {}, webWidgets = null }) {
   // Relative paths (and run_command) start in workdir: ~/Roamies for the chat, its own folder for an agent.
   const at = (p) => { const s = String(p ?? ''); return /^~(?=$|\/|\\)/.test(s) || path.isAbsolute(s) || /^[a-z]:[\\/]/i.test(s) ? s : path.join(workdir, s); };
   const where = workdir === HOME ? "the user's home folder" : `its working folder (${workdir})`;
@@ -881,6 +881,38 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
         return `Pinned the Roamie to ${where}. It stays there until you move or release it.`;
       },
     },
+    // A live web page in its own small always-on-top window, like a desktop widget. It stays (where the user put it,
+    // at the size they gave it) across restarts until closed with its × or by this tool.
+    ...(webWidgets ? [{
+      name: 'web_widget',
+      description: "Pin a live web page to the desktop as a small always-on-top window, like a widget: 'put the weather up as a widget', 'keep my calendar in the corner', 'pin this YouTube video small'. Not for answering a question (draw does that) or for just opening a link (open does that). action 'open' needs url (a full http/https link: pick the page that suits a small window, e.g. a mobile or embed page, a YouTube video as https://www.youtube.com/embed/<id>) and a short title; width and height in points (default 380 by 300; 200 to 1600 wide, 150 to 1200 tall); corner places it (top-left, top-right, bottom-left, bottom-right; default the middle). Opening with an id that's already up changes that widget's page. action 'close' takes the id (or 'all'). action 'list' says what's pinned. The user moves and resizes it like any window and closes it with its ×.",
+      parameters: z.object({
+        action: z.enum(['open', 'close', 'list']),
+        url: z.string().optional(), title: z.string().optional(), id: z.string().optional(),
+        width: z.number().optional(), height: z.number().optional(),
+        corner: z.enum(['top-left', 'top-right', 'bottom-left', 'bottom-right']).optional(),
+      }),
+      execute: async ({ action, url, title, id, width, height, corner }) => {
+        const list = webWidgets.list();
+        const say = (w) => `${w.id}: ${w.title} (${w.url})`;
+        if (action === 'list') return list.length ? `Pinned web widgets:\n${list.map(say).join('\n')}` : 'No web widgets are pinned.';
+        if (action === 'close') {
+          const gone = id === 'all' ? list : list.filter((w) => w.id === id);
+          if (!gone.length) throw new Error(list.length ? `No widget with id ${id}. Pinned: ${list.map((w) => w.id).join(', ')}.` : 'No web widgets are pinned.');
+          for (const w of gone) webWidgets.close(w.id);
+          return `Closed ${gone.map((w) => w.title).join(', ')}.`;
+        }
+        const v = checkWidget(url);
+        if (v.level === BLOCK) throw new Error(v.reason);
+        const name = String(title ?? '').trim().slice(0, 60) || new URL(url).hostname.replace(/^www\./, '');
+        const old = id ? list.find((w) => w.id === id) : null;
+        const wid = old?.id ?? `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'widget'}-${Date.now().toString(36).slice(-4)}`;
+        const w = Number.isFinite(width) ? width : old?.w ?? 380, h = Number.isFinite(height) ? height : old?.h ?? 300;
+        const spot = corner ? { corner, x: undefined, y: undefined } : {};
+        webWidgets.open({ ...(old ?? {}), id: wid, url, title: name, w, h, ...spot });
+        return `${old ? 'Changed' : 'Pinned'} the ${name} widget (id ${wid})${corner ? ` in the ${corner.replace('-', ' ')}` : ''}. Drag its title bar to move it, its edges to resize, and its × to close it.`;
+      },
+    }] : []),
     // The hands helper's tools: on macOS always (they explain what's missing), elsewhere when the helper is there.
     ...(HANDS_OK ? [
       {

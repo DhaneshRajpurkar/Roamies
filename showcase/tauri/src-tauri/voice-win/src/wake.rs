@@ -3,7 +3,8 @@
 // count too ("Romies", "Roamie's", "Roomies"). The name can be the user's own ("Hey Jarvis"); the greeting stays, so
 // the name alone in a sentence never wakes it.
 
-const GREETINGS: [&str; 5] = ["hey", "hi", "hay", "heya", "hiya"];
+// "Okay"/"ok", "yo" and a clipped "ey"/"ay" too: the recogniser often writes a quick "hey" as one of those.
+const GREETINGS: [&str; 11] = ["hey", "hi", "hay", "heya", "hiya", "ey", "ay", "yo", "okay", "ok", "hello"];
 const DEFAULT_NAMES: [&str; 2] = ["roamies", "roamie"];
 
 pub struct WakeWord {
@@ -28,6 +29,8 @@ pub struct Token {
 pub struct Scan {
     pub rest: Option<String>,
     pub distance: Option<usize>,
+    /// No match but it looked like a try: why it missed (for the log, never the words themselves).
+    pub miss: Option<&'static str>,
 }
 
 impl WakeWord {
@@ -77,6 +80,18 @@ impl WakeWord {
         }
     }
 
+    /// Edits allowed when the name came out as two words ("teach her", "Jar vis"). Roamies keeps its own tuned rule
+    /// (one fewer). A name of 6 letters or more allows one edit for the joining itself, since a split name nearly
+    /// always comes back with a letter doubled or dropped where it was cut ("teach her" -> "teachher").
+    fn allowed_split_edits(&self) -> i64 {
+        let n = self.names.first().map_or(0, |n| n.chars().count());
+        if self.custom.is_some() && n >= 6 {
+            self.allowed_edits().max(1)
+        } else {
+            self.allowed_edits() - 1
+        }
+    }
+
     /// What was said after the phrase ("" if nothing yet), or None when the phrase isn't there.
     pub fn match_rest(&self, text: &str) -> Option<String> {
         self.scan(text).rest
@@ -86,6 +101,7 @@ impl WakeWord {
     pub fn scan(&self, text: &str) -> Scan {
         let words = tokens(text);
         let mut closest: Option<usize> = None;
+        let mut late = false;
         for i in 0..words.len().saturating_sub(1) {
             let w = &words[i];
             if !GREETINGS.contains(&w.word.as_str()) {
@@ -99,20 +115,33 @@ impl WakeWord {
                 continue;
             }
             let mut candidates = vec![(words[i + 1].word.clone(), words[i + 1].end, self.allowed_edits())];
-            // Split in two ("Roam ies"): joined, it must be a closer match.
+            // Split in two ("Roam ies", "teach her"): joined, it must be a close match.
             if i + 2 < words.len() {
-                candidates.push((words[i + 1].word.clone() + &words[i + 2].word, words[i + 2].end, self.allowed_edits() - 1));
+                candidates.push((words[i + 1].word.clone() + &words[i + 2].word, words[i + 2].end, self.allowed_split_edits()));
             }
             for (name, end, allowed) in candidates {
                 let d = self.distance(&name);
                 closest = Some(closest.map_or(d, |c| c.min(d)));
-                if (d as i64) <= allowed && self.plausible(&name) && at_start {
+                if (d as i64) <= allowed && self.plausible(&name) {
+                    if !at_start {
+                        late = true;
+                        continue;
+                    }
                     let rest = text[end..].trim_start_matches(|c: char| !c.is_alphanumeric());
-                    return Scan { rest: Some(rest.trim().to_string()), distance: Some(d) };
+                    return Scan { rest: Some(rest.trim().to_string()), distance: Some(d), miss: None };
                 }
             }
         }
-        Scan { rest: None, distance: closest }
+        let miss = if late {
+            Some("the phrase came after other words")
+        } else if closest.is_some_and(|c| c <= 4) {
+            Some("a greeting, then a name a few letters off")
+        } else if self.names.first().and_then(|n| n.chars().next()).is_some_and(|f| words.iter().any(|w| w.word.starts_with(f) && self.distance(&w.word) <= 2)) {
+            Some("the name without a greeting")
+        } else {
+            None
+        };
+        Scan { rest: None, distance: closest, miss }
     }
 
     fn distance(&self, word: &str) -> usize {
@@ -255,6 +284,26 @@ mod tests {
         ] {
             check(&w, text, want);
         }
+        assert!(w.set_name(Some("Teacher")));
+        for (text, want) in [
+            ("Hey Teacher", Some("")),
+            ("Hey teach her, open YouTube", Some("open YouTube")),
+            ("Okay teacher what time is it", Some("what time is it")),
+            ("Ok, teacher.", Some("")),
+            ("Yo teacher", Some("")),
+            ("Ey teacher", Some("")),
+            ("Hey Teachers", Some("")),
+            ("Hey preacher", None),
+            ("Hey cheater", None),
+            ("Hey Peter", None),
+            ("Teacher", None),
+            ("A teacher came by", None),
+            ("So I said hey teacher", None),
+        ] {
+            check(&w, text, want);
+        }
+        assert_eq!(w.scan("Teacher, open Mail").miss, Some("the name without a greeting"));
+        assert_eq!(w.scan("So I said hey teacher").miss, Some("the phrase came after other words"));
         assert!(w.set_name(Some("Nova")));
         check(&w, "Hey Nova, play music", Some("play music"));
         check(&w, "Hey Nora", None);

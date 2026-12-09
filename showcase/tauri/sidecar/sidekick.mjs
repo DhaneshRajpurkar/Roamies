@@ -652,6 +652,33 @@ const userName = (() => {
 // ---------- tools ----------
 // The open request's voice, if replies are spoken: draw's beat lines are said on it, in order with the reply.
 let turnVoice = null;
+// ---------- web widgets ----------
+// Live web pages in small always-on-top windows (the web_widget tool; the shell's webwidget.rs). Kept in settings
+// with where the user left each one, opened again on start; closing one with its × forgets it.
+const webWidgetList = () => (Array.isArray(config.webWidgets) ? config.webWidgets : []).filter((w) => w && typeof w.id === 'string' && typeof w.url === 'string');
+function saveWebWidget(w) {
+  const keep = { id: w.id, url: w.url, title: w.title, w: w.w, h: w.h, ...(w.corner ? { corner: w.corner } : Number.isFinite(w.x) && Number.isFinite(w.y) ? { x: w.x, y: w.y } : {}) };
+  config.webWidgets = [...webWidgetList().filter((x) => x.id !== w.id), keep].slice(-12);
+  saveConfig();
+}
+function dropWebWidget(id) { config.webWidgets = webWidgetList().filter((x) => x.id !== id); saveConfig(); }
+let webWidgetSave = null;
+function onWebWidgetEvent(m) {
+  const id = String(m.id ?? ''), w = webWidgetList().find((x) => x.id === id);
+  if (!w) return;
+  if (m.event === 'closed') { dropWebWidget(id); logLine('web_widget', { id, event: 'closed' }); return; }
+  if (m.event !== 'moved' || ![m.x, m.y, m.w, m.h].every(Number.isFinite)) return;
+  // Dragged or resized: that's its place now (no longer a corner). Saved once it settles, not on every step.
+  Object.assign(w, { x: m.x, y: m.y, w: m.w, h: m.h }); delete w.corner;
+  clearTimeout(webWidgetSave); webWidgetSave = setTimeout(saveConfig, 800);
+}
+let webWidgetsBack = false;
+function reopenWebWidgets() {
+  if (webWidgetsBack) return;
+  webWidgetsBack = true;
+  for (const w of webWidgetList()) send({ type: 'web_widget', action: 'open', ...w });
+}
+
 const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn } = createTools({
   focus: HANDS_OK ? { start: (m, t) => startFocus(m, t), stop: () => stopFocus() } : null,
   firedReminders: () => firedReminders,
@@ -671,6 +698,11 @@ const { tools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn 
   jobs: { changed: () => { scheduleJobs(); panel(); }, run: (id) => runJob(getJob(id), { now: true }) },
   skills: { changed: () => panel(), used: (s) => { skillsUsed.add(s.slug); } },
   saveAvatarPin: (pin) => { if (pin) config.avatarPin = pin; else delete config.avatarPin; saveConfig(); },
+  webWidgets: {
+    list: () => webWidgetList(),
+    open: (w) => { saveWebWidget(w); send({ type: 'web_widget', action: 'open', ...w }); },
+    close: (id) => { dropWebWidget(id); send({ type: 'web_widget', action: 'close', id }); },
+  },
   // web_search's side search runs on the chat's own Anthropic sign-in; other providers use the keyless engines.
   sideSearch: async () => {
     if (config.provider !== 'anthropic') return null;
@@ -1179,8 +1211,15 @@ function maybeCompact() {
   compacting = (async () => {
     try {
       const facts = listFacts();
-      const { text, model } = await oneShot({ ...(await sideRoute()), system: foldPrompt(userName), text: foldInput({ facts, summary: plan.summary, turns: transcript(plan.folded, userName, stripNote), name: userName }) });
-      const out = parseBrain(text, { knownIds: facts.map((f) => f.id), wantSummary: true });
+      const ask = async () => {
+        const { text, model } = await oneShot({ ...(await sideRoute()), system: foldPrompt(userName), text: foldInput({ facts, summary: plan.summary, turns: transcript(plan.folded, userName, stripNote), name: userName }) });
+        return { out: parseBrain(text, { knownIds: facts.map((f) => f.id), wantSummary: true }), model };
+      };
+      // The summary comes back as JSON the model writes; now and then a stray quote breaks it. One more try first.
+      let got;
+      try { got = await ask(); }
+      catch (e) { if (!(e instanceof SyntaxError) || s !== session) throw e; logLine('compact_retry', { session: s.id, error: String(e.message).slice(0, 120) }); got = await ask(); }
+      const { out, model } = got;
       const learned = await learnFacts(out.facts);
       if (s !== session) { logLine('compact_dropped', { session: s.id, why: 'new conversation' }); return; }
       pendingFold = { session: s, plan, summary: out.summary, model, ms: Date.now() - t0, facts: learned.length };
@@ -1383,7 +1422,10 @@ async function pruneLogs() {
   }
 }
 const consoleError = console.error.bind(console);
-console.error = (...a) => { consoleError(...a); if (!String(a[0]).startsWith('[')) logLine('error', a.map((x) => (x instanceof Error ? x.stack : String(x))).join(' ').slice(0, 2000)); };
+// The Agent SDK warns on every request that canUseTool is skipped for our own tools: by design (allowedTools lists
+// them, and canUseTool would allow them anyway), so it isn't written to the log as an error.
+const NOISE = /CLAUDE_SDK_CAN_USE_TOOL_SHADOWED|Use `\S+ --trace-warnings/;
+console.error = (...a) => { consoleError(...a); if (!String(a[0]).startsWith('[') && !NOISE.test(String(a[0]))) logLine('error', a.map((x) => (x instanceof Error ? x.stack : String(x))).join(' ').slice(0, 2000)); };
 // Node exits on an unhandled rejection by default; one stray promise shouldn't take the agent down.
 process.on('unhandledRejection', (e) => console.error('unhandled rejection:', e));
 process.on('uncaughtException', (e, origin) => {
@@ -3030,9 +3072,11 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     ui({ kind: 'size', size: sizeNow() });
     ui({ kind: 'look', look: config.look ?? 'classic' });
     if (config.avatarPin) ui({ kind: 'avatar_pin', ...config.avatarPin }); // pinned before a restart: back where they left it
+    reopenWebWidgets(); // pinned web pages from before a restart
     if (config.onboarded) ui({ kind: 'greet' });
     agents.sync();
   } else if (m.type?.startsWith('ob_') || m.type?.startsWith('chat_') || m.type === 'set_keys' || m.type === 'set_actions' || m.type === 'set_login' || m.type === 'keybind_error') onGuide(m).catch((e) => console.error('guide', e));
+  else if (m.type === 'web_widget_event') onWebWidgetEvent(m);
   else if (m.type?.startsWith('voice')) onVoice(m);
   else if (m.type === 'snap') areaSnap();
   else if (m.type === 'write_tap') onWriteTap();

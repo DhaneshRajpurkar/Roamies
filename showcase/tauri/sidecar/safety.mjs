@@ -492,6 +492,18 @@ export function checkLink(url, { home = null, executable = false } = {}) {
   return verdict(SAFE);
 }
 
+/** A web widget (a live page in a small always-on-top window): web pages only, no passwords in the link, and never a
+ *  *.localhost name, which the app's own windows use (Tauri treats those as its pages, with its commands). Sites on
+ *  the user's own network are fine: a home dashboard is a good widget, and the page gets no Roamies commands. */
+export function checkWidget(url) {
+  let u;
+  try { u = new URL(String(url)); } catch { return verdict(BLOCK, "That isn't a valid link."); }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return verdict(BLOCK, 'A widget can only show a web page (http or https).');
+  if (u.username || u.password) return verdict(BLOCK, 'Links with passwords in them are blocked.');
+  if (/(^|\.)localhost\.?$/i.test(u.hostname) && u.hostname.toLowerCase() !== 'localhost') return verdict(BLOCK, `${u.hostname} is reserved for the app's own pages.`);
+  return verdict(SAFE);
+}
+
 /** A yes from the user, typed or spoken. */
 export const isYes = (text) => /^\s*(y|yes|yeah|yep|yup|ok|okay|sure|go|go ahead|do it|run it|allow|confirm)\b/i.test(String(text ?? ''));
 
